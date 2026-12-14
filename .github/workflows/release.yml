@@ -1,0 +1,48 @@
+name: Windows release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['Luma.csproj', '.github/workflows/release.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build Windows x64
+        shell: pwsh
+        run: |
+          '{"sdk":{"version":"8.0.100","rollForward":"latestFeature"}}' | Set-Content global.json
+          dotnet publish Luma.csproj -c Release -r win-x64 --self-contained true -o publish
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item 'publish/Luma Dock.exe' LumaDock.exe
+          Compress-Archive -Path LumaDock.exe,*.txt -DestinationPath LumaDock-win-x64.zip
+          Get-FileHash LumaDock.exe,LumaDock-win-x64.zip | ForEach-Object {
+            "$($_.Hash)  $(Split-Path $_.Path -Leaf)"
+          } | Set-Content SHA256SUMS.txt -Encoding ascii
+      - name: Publish version from project
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = ([xml](Get-Content Luma.csproj -Raw)).Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $tag = "v$version"
+          gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists"; exit 0 }
+          $notes = @'
+          Скачайте LumaDock.exe для Windows 10/11 x64. Закройте предыдущую версию перед запуском. Установка не требуется.
+
+          Нажмите Win, чтобы открыть или закрыть меню приложений Luma. В настройках можно вернуть системное меню. Сетка из девяти точек на кнопке выровнена при любом размере значков.
+
+          ZIP содержит программу и уведомления о лицензиях. Контрольные суммы доступны в SHA256SUMS.txt.
+          '@
+          gh release create $tag LumaDock.exe LumaDock-win-x64.zip SHA256SUMS.txt --title "Luma Dock $tag" --target $env:GITHUB_SHA --notes $notes
